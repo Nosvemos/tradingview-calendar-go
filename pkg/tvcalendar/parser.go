@@ -47,9 +47,10 @@ func ParseJSON(data []byte, loc *time.Location) ([]Event, error) {
 
 	events := make([]Event, 0, len(resp.Result))
 	for _, raw := range resp.Result {
-		eventDate := raw.Date.UTC()
+		utcDate := raw.Date.UTC()
+		eventDate := utcDate
 		if loc != nil {
-			eventDate = eventDate.In(loc)
+			eventDate = utcDate.In(loc)
 		}
 
 		var impact Impact
@@ -68,7 +69,9 @@ func ParseJSON(data []byte, loc *time.Location) ([]Event, error) {
 			impact = ImpactLow
 		}
 
-		isAllDay := eventDate.Hour() == 0 && eventDate.Minute() == 0 && eventDate.Second() == 0 && raw.Actual == nil && raw.Forecast == nil
+		// All-day events (holidays etc.) are published at midnight UTC. Check the UTC
+		// timestamp so the result does not depend on the requested display timezone.
+		isAllDay := utcDate.Hour() == 0 && utcDate.Minute() == 0 && utcDate.Second() == 0 && raw.Actual == nil && raw.Forecast == nil
 
 		unit := strings.TrimSpace(raw.Unit)
 		events = append(events, Event{
