@@ -1,0 +1,11 @@
+.git
+.github
+python-sdk
+include
+dist
+*.exe
+*.dll
+*.so
+*.parquet
+*.xlsx
+*.db

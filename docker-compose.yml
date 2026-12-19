@@ -7,7 +7,7 @@ services:
       - "8080:8080"
     environment:
       - TZ=UTC
-    command: ["tvcalendar", "serve", "--port", "8080", "--rate-limit", "15", "--concurrency", "5"]
+    command: ["serve", "--port", "8080", "--rate-limit", "15", "--concurrency", "5"]
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -17,21 +17,22 @@ services:
       retries: 3
       start_period: 5s
 
+  # Start with: docker compose --profile notifier up -d
+  # Configure at least one endpoint below by uncommenting the matching lines.
   tv-notifier:
     build: .
     container_name: tvcalendar-notifier
     restart: unless-stopped
     environment:
       - TZ=UTC
-    command: >
-      tv-notifier
-      --interval 30s
-      --lead-time 15m
-      --min-impact High
-      # Uncomment and configure your webhook endpoints:
-      # --discord-webhook https://discord.com/api/webhooks/your/webhook
-      # --telegram-token YOUR_BOT_TOKEN
-      # --telegram-chat YOUR_CHAT_ID
-      # --slack-webhook https://hooks.slack.com/services/your/webhook
+    entrypoint: ["tv-notifier"]
+    command:
+      - --interval=30s
+      - --lead-time=15m
+      - --min-impact=High
+      # - --discord-webhook=https://discord.com/api/webhooks/your/webhook
+      # - --telegram-token=YOUR_BOT_TOKEN
+      # - --telegram-chat=YOUR_CHAT_ID
+      # - --slack-webhook=https://hooks.slack.com/services/your/webhook
     profiles:
       - notifier
