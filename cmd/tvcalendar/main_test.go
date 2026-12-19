@@ -105,9 +105,9 @@ func TestFetchAndPrintLive(t *testing.T) {
 				"title": "US GDP",
 				"country": "US",
 				"currency": "USD",
-				"actual": "3.0%",
-				"forecast": "2.8%",
-				"previous": "2.5%",
+				"actual": 3.0,
+				"forecast": 2.8,
+				"previous": 2.5,
 				"unit": "%",
 				"importance": 1,
 				"date": "` + now.Format(time.RFC3339) + `"
@@ -117,9 +117,9 @@ func TestFetchAndPrintLive(t *testing.T) {
 				"title": "EU Retail Sales",
 				"country": "EU",
 				"currency": "EUR",
-				"actual": "1.0%",
-				"forecast": "1.5%",
-				"previous": "1.2%",
+				"actual": 1.0,
+				"forecast": 1.5,
+				"previous": 1.2,
 				"unit": "%",
 				"importance": 0,
 				"date": "` + now.Add(30*time.Minute).Format(time.RFC3339) + `"
@@ -129,9 +129,9 @@ func TestFetchAndPrintLive(t *testing.T) {
 				"title": "UK BRC Price",
 				"country": "GB",
 				"currency": "GBP",
-				"actual": "0.5%",
-				"forecast": "0.5%",
-				"previous": "0.5%",
+				"actual": 0.5,
+				"forecast": 0.5,
+				"previous": 0.5,
 				"importance": -1,
 				"date": "` + now.Add(time.Hour).Format(time.RFC3339) + `"
 			}

@@ -20,7 +20,9 @@ import (
 	"github.com/Nosvemos/tradingview-calendar-go/pkg/server"
 	"github.com/Nosvemos/tradingview-calendar-go/pkg/storage"
 	"github.com/Nosvemos/tradingview-calendar-go/pkg/tvcalendar"
+	"github.com/mattn/go-isatty"
 	"github.com/olekukonko/tablewriter"
+	"github.com/olekukonko/tablewriter/tw"
 	"github.com/spf13/cobra"
 )
 
@@ -627,8 +629,16 @@ func fetchAndPrintLive(client *tvcalendar.Client) {
 		}
 	}
 
-	fmt.Println()
-	fmt.Printf("\033[1;36m=== TRADINGVIEW ECONOMIC CALENDAR LIVE FEED (%s) ===\033[0m\n", tzName)
+	color := colorEnabled()
+	paint := func(text string, codes ...string) string {
+		if !color || len(codes) == 0 {
+			return text
+		}
+		return "\033[" + strings.Join(codes, ";") + "m" + text + "\033[0m"
+	}
+
+	fmt.Fprintln(liveOut)
+	fmt.Fprintln(liveOut, paint(fmt.Sprintf("=== TRADINGVIEW ECONOMIC CALENDAR LIVE FEED (%s) ===", tzName), ansiBold, ansiCyan))
 
 	if nextUpcoming != nil {
 		hours := int(shortestDiff.Hours())
@@ -638,25 +648,38 @@ func fetchAndPrintLive(client *tvcalendar.Client) {
 		if nextUpcoming.Impact == tvcalendar.ImpactMedium {
 			emoji = "🟡"
 		}
-		fmt.Printf("\033[1;33m  ⏳ NEXT EVENT:\033[0m %s \033[1m[%s]\033[0m \033[1;37m%s\033[0m in \033[1;31m%02dh %02dm %02ds\033[0m (at %s)\n",
+		fmt.Fprintf(liveOut, "%s %s %s %s in %s (at %s)\n",
+			paint("  ⏳ NEXT EVENT:", ansiBold, ansiYellow),
 			emoji,
-			nextUpcoming.Currency,
-			nextUpcoming.Title,
-			hours, mins, secs,
+			paint("["+nextUpcoming.Currency+"]", ansiBold),
+			paint(nextUpcoming.Title, ansiBold, ansiWhite),
+			paint(fmt.Sprintf("%02dh %02dm %02ds", hours, mins, secs), ansiBold, ansiRed),
 			nextUpcoming.Date.UTC().Format("15:04 UTC"),
 		)
 	}
 
-	table := tablewriter.NewWriter(os.Stdout)
-	table.SetHeader([]string{"Date & Time", "Country", "Currency", "Impact", "Event Title", "Actual", "Forecast", "Previous"})
-	table.SetAutoWrapText(true)
-	table.SetBorder(true)
-	table.SetCenterSeparator("┼")
-	table.SetColumnSeparator("│")
-	table.SetRowSeparator("─")
+	headers := []string{"Date & Time", "Country", "Currency", "Impact", "Event Title", "Actual", "Forecast", "Previous"}
+	header := make([]any, len(headers))
+	for i, h := range headers {
+		header[i] = paint(strings.ToUpper(h), ansiBold, ansiCyan)
+	}
 
-	cyanHeader := tablewriter.Colors{tablewriter.Bold, tablewriter.FgCyanColor}
-	table.SetHeaderColor(cyanHeader, cyanHeader, cyanHeader, cyanHeader, cyanHeader, cyanHeader, cyanHeader, cyanHeader)
+	table := tablewriter.NewTable(liveOut,
+		// Long titles wrap onto several lines instead of stretching the table.
+		tablewriter.WithRowAutoWrap(tw.WrapNormal),
+		tablewriter.WithRowMaxWidth(liveTitleWidth),
+		// Headers are upper-cased above; auto-formatting would also touch the
+		// colour escape codes.
+		tablewriter.WithHeaderAutoFormat(tw.Off),
+		tablewriter.WithRendition(tw.Rendition{
+			Symbols: tw.NewSymbols(tw.StyleLight),
+			Borders: tw.Border{Left: tw.On, Right: tw.On, Top: tw.On, Bottom: tw.On},
+			Settings: tw.Settings{
+				Separators: tw.Separators{BetweenRows: tw.On, BetweenColumns: tw.On},
+			},
+		}),
+	)
+	table.Header(header...)
 
 	for _, e := range events {
 		timeStr := e.Date.Format("2006-01-02 15:04")
@@ -665,20 +688,20 @@ func fetchAndPrintLive(client *tvcalendar.Client) {
 		}
 
 		var impactStr string
-		var impactColor tablewriter.Colors
+		var impactCodes []string
 		switch e.Impact {
 		case tvcalendar.ImpactHigh:
 			impactStr = "🔴 HIGH"
-			impactColor = tablewriter.Colors{tablewriter.Bold, tablewriter.FgRedColor}
+			impactCodes = []string{ansiBold, ansiRed}
 		case tvcalendar.ImpactMedium:
 			impactStr = "🟡 MEDIUM"
-			impactColor = tablewriter.Colors{tablewriter.Bold, tablewriter.FgYellowColor}
+			impactCodes = []string{ansiBold, ansiYellow}
 		case tvcalendar.ImpactLow:
 			impactStr = "🟢 LOW"
-			impactColor = tablewriter.Colors{tablewriter.Bold, tablewriter.FgGreenColor}
+			impactCodes = []string{ansiBold, ansiGreen}
 		default:
 			impactStr = "⚪ NONE"
-			impactColor = tablewriter.Colors{tablewriter.FgHiBlackColor}
+			impactCodes = []string{ansiGray}
 		}
 
 		act := e.Actual
@@ -694,42 +717,70 @@ func fetchAndPrintLive(client *tvcalendar.Client) {
 			prev = "-"
 		}
 
-		actColor := tablewriter.Colors{}
+		// Actual is green when it beats the forecast and red when it misses.
+		var actCodes []string
 		if act != "-" && forc != "-" {
 			actualVal, err1 := tvcalendar.ParseFloat(act)
 			forecastVal, err2 := tvcalendar.ParseFloat(forc)
 			if err1 == nil && err2 == nil {
 				if actualVal > forecastVal {
-					actColor = tablewriter.Colors{tablewriter.Bold, tablewriter.FgGreenColor}
+					actCodes = []string{ansiBold, ansiGreen}
 				} else if actualVal < forecastVal {
-					actColor = tablewriter.Colors{tablewriter.Bold, tablewriter.FgRedColor}
+					actCodes = []string{ansiBold, ansiRed}
 				}
 			}
 		}
 
-		table.Rich([]string{
+		if err := table.Append(
 			timeStr,
-			e.Country,
-			e.Currency,
-			impactStr,
-			e.Title,
-			act,
+			paint(e.Country, ansiBold),
+			paint(e.Currency, ansiBold, ansiHiCyan),
+			paint(impactStr, impactCodes...),
+			paint(e.Title, ansiBold),
+			paint(act, actCodes...),
 			forc,
 			prev,
-		}, []tablewriter.Colors{
-			{},                 // Time
-			{tablewriter.Bold}, // Country
-			{tablewriter.Bold, tablewriter.FgHiCyanColor}, // Currency
-			impactColor,        // Impact
-			{tablewriter.Bold}, // Title
-			actColor,           // Actual
-			{},                 // Forecast
-			{},                 // Previous
-		})
+		); err != nil {
+			log.Printf("Error: failed to add table row: %v\n", err)
+			return
+		}
 	}
 
-	table.Render()
-	fmt.Println()
+	if err := table.Render(); err != nil {
+		log.Printf("Error: failed to render table: %v\n", err)
+	}
+	fmt.Fprintln(liveOut)
+}
+
+// liveTitleWidth is the widest a live table cell may grow before wrapping.
+const liveTitleWidth = 30
+
+// SGR codes used by the live table.
+const (
+	ansiBold   = "1"
+	ansiRed    = "31"
+	ansiGreen  = "32"
+	ansiYellow = "33"
+	ansiCyan   = "36"
+	ansiWhite  = "37"
+	ansiGray   = "90"
+	ansiHiCyan = "96"
+)
+
+// liveOut is where the live dashboard is written; tests swap it for a buffer.
+var liveOut io.Writer = os.Stdout
+
+// colorEnabled decides whether the live dashboard uses colours; tests override it.
+var colorEnabled = useColor
+
+// useColor reports whether the live table should use terminal colours: stdout
+// must be a terminal and NO_COLOR (https://no-color.org) must be unset or empty.
+func useColor() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	fd := os.Stdout.Fd()
+	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
 func writeCSV(w io.Writer, events []tvcalendar.Event) error {
