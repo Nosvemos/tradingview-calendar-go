@@ -51,18 +51,18 @@ func WriteExcel(events []Event, filePath string) error {
 	}
 
 	highImpactStyle, _ := f.NewStyle(&excelize.Style{
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"#FFC7CE"}, Pattern: 1},
-		Font: &excelize.Font{Color: "#9C0006", Bold: true},
+		Fill:      excelize.Fill{Type: "pattern", Color: []string{"#FFC7CE"}, Pattern: 1},
+		Font:      &excelize.Font{Color: "#9C0006", Bold: true},
 		Alignment: &excelize.Alignment{Horizontal: "center"},
 	})
 	mediumImpactStyle, _ := f.NewStyle(&excelize.Style{
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"#FFEB9C"}, Pattern: 1},
-		Font: &excelize.Font{Color: "#9C6500", Bold: true},
+		Fill:      excelize.Fill{Type: "pattern", Color: []string{"#FFEB9C"}, Pattern: 1},
+		Font:      &excelize.Font{Color: "#9C6500", Bold: true},
 		Alignment: &excelize.Alignment{Horizontal: "center"},
 	})
 	lowImpactStyle, _ := f.NewStyle(&excelize.Style{
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"#C6EFCE"}, Pattern: 1},
-		Font: &excelize.Font{Color: "#006100", Bold: true},
+		Fill:      excelize.Fill{Type: "pattern", Color: []string{"#C6EFCE"}, Pattern: 1},
+		Font:      &excelize.Font{Color: "#006100", Bold: true},
 		Alignment: &excelize.Alignment{Horizontal: "center"},
 	})
 
