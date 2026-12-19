@@ -9,7 +9,7 @@
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/releases"><img src="https://img.shields.io/github/v/release/Nosvemos/tradingview-calendar-go" alt="Latest release"></a>
     <img src="https://img.shields.io/github/go-mod/go-version/Nosvemos/tradingview-calendar-go" alt="Go version">
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/pkgs/container/tradingview-calendar-go"><img src="https://img.shields.io/badge/docker-ghcr.io-2496ED?logo=docker&logoColor=white" alt="Docker image"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-NCSA%201.0%20(non--commercial)-orange.svg" alt="License"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   </p>
   <p>
     <a href="#-quick-start">Quick start</a> ·
@@ -353,9 +353,8 @@ If this project saves you time, **please ⭐ star the repo**. It helps other tra
 
 ## ⚖️ License & disclaimer
 
-Licensed under the **Non-Commercial Source-Available License (NCSA 1.0)**. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Use it anywhere, including in commercial EAs, services and products.
 
-- ✅ **Allowed:** personal and educational use, research, local modifications, free non-commercial redistribution.
-- ❌ **Needs written permission:** commercial use, resale, SaaS/hosted APIs, bundling into commercial EAs or products.
+Calendar data comes from TradingView and is subject to its terms.
 
 This project is **not affiliated with, endorsed by, or sponsored by TradingView**. Calendar data belongs to its respective owners. Make sure your usage complies with TradingView's terms. Nothing here is financial advice. Trading involves risk.
