@@ -71,6 +71,11 @@ public:
          int minutesLeft = (int)StringToInteger(minStr);
          datetime releaseTime = (datetime)StringToInteger(tsStr);
 
+         // Recompute from the UTC release timestamp so the filter stays correct between
+         // bridge syncs and never acts on stale data if the bridge stops running.
+         if(releaseTime > 0)
+            minutesLeft = (int)(((long)releaseTime - (long)TimeGMT()) / 60);
+
          // Check if symbol matches base or quote currency
          if(StringFind(symbolCurrency, curr) >= 0)
          {
