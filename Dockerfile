@@ -18,7 +18,7 @@ RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tvcal
  && go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tv-notifier ./cmd/tv-notifier
 
 # Minimal runtime image, runs as an unprivileged user
-FROM alpine:3.22
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.source="https://github.com/Nosvemos/tradingview-calendar-go" \
       org.opencontainers.image.description="TradingView economic calendar: CLI, REST/SSE/WebSocket server and MetaTrader bridge"
