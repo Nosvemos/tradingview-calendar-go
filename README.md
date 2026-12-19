@@ -6,7 +6,6 @@
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/actions/workflows/ci.yml"><img src="https://github.com/Nosvemos/tradingview-calendar-go/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/actions/workflows/ci.yml"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Nosvemos/tradingview-calendar-go/badges/coverage.json" alt="Test coverage"></a>
     <a href="https://pkg.go.dev/github.com/Nosvemos/tradingview-calendar-go"><img src="https://pkg.go.dev/badge/github.com/Nosvemos/tradingview-calendar-go.svg" alt="Go Reference"></a>
-    <a href="https://goreportcard.com/report/github.com/Nosvemos/tradingview-calendar-go"><img src="https://goreportcard.com/badge/github.com/Nosvemos/tradingview-calendar-go" alt="Go Report Card"></a>
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/releases"><img src="https://img.shields.io/github/v/release/Nosvemos/tradingview-calendar-go" alt="Latest release"></a>
     <img src="https://img.shields.io/github/go-mod/go-version/Nosvemos/tradingview-calendar-go" alt="Go version">
     <a href="https://github.com/Nosvemos/tradingview-calendar-go/pkgs/container/tradingview-calendar-go"><img src="https://img.shields.io/badge/docker-ghcr.io-2496ED?logo=docker&logoColor=white" alt="Docker image"></a>
