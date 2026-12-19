@@ -6,10 +6,48 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need 'gofmt -w':"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # only used to push the coverage badge to the `badges` branch on main
     strategy:
       fail-fast: false
       matrix:
@@ -21,13 +59,58 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Set up Go 1.26
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.x'
+          go-version-file: go.mod
           check-latest: true
           cache: true
 
-      - name: Run Tests with Coverage
+      - name: Run tests
+        if: runner.os != 'Linux'
+        run: go test -cover ./...
+
+      - name: Run tests (race detector + coverage profile)
+        if: runner.os == 'Linux'
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./... | tee test-output.txt
+
+      - name: Coverage summary
+        if: runner.os == 'Linux'
+        id: coverage
         run: |
-          go test -v -cover ./...
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ {print substr($3, 1, length($3)-1)}')"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Test coverage: ${total}%"
+            echo
+            echo "| Package | Coverage |"
+            echo "| --- | --- |"
+            awk '/coverage:/ {pkg=$2; for (i=1;i<=NF;i++) if ($i=="coverage:") print "| `" pkg "` | " $(i+1) " |"}' test-output.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage profile
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+
+      - name: Publish coverage badge
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOTAL: ${{ steps.coverage.outputs.total }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          color=red
+          awk "BEGIN {exit !($TOTAL >= 50)}" && color=orange
+          awk "BEGIN {exit !($TOTAL >= 70)}" && color=yellowgreen
+          awk "BEGIN {exit !($TOTAL >= 80)}" && color=brightgreen
+          out="$(mktemp -d)"
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$TOTAL" "$color" > "$out/coverage.json"
+          cd "$out"
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add coverage.json
+          git commit -q -m "Update coverage badge: ${TOTAL}%"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges
