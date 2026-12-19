@@ -42,12 +42,16 @@ class TradingViewCalendarClient:
             else:
                 lib_name = 'libtvcalendar.so'
             
+            here = os.path.dirname(os.path.abspath(__file__))
             search_paths = [
+                # Bundled inside the wheel (pip install tradingview-calendar-go)
+                os.path.join(here, lib_name),
                 os.path.join(os.getcwd(), lib_name),
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', lib_name),
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), lib_name),
-                os.path.join(os.getcwd(), 'libforexcalendar.dll'),
-                os.path.join(os.getcwd(), 'libforexcalendar.so'),
+                # `make build-so` also produces a .so on macOS
+                os.path.join(os.getcwd(), 'libtvcalendar.so'),
+                # Running from a source checkout after `make build-so` / `make build-dll`
+                os.path.join(here, '..', '..', lib_name),
+                os.path.join(here, '..', lib_name),
             ]
             
             for path in search_paths:
@@ -108,63 +112,51 @@ class TradingViewCalendarClient:
             return data
         return data
 
-    def fetch_week(self, date: datetime, as_dataframe: bool = False):
-        """
-        Fetches calendar events for the week containing the specified date.
-        """
-        ts = int(date.timestamp())
-        res_ptr = self.lib.FetchWeekJSON(self.handle, ts)
+    def _call(self, fn, *args, as_dataframe: bool):
+        """Invokes a Go export returning a JSON C string, frees it and decodes the payload."""
+        res_ptr = fn(self.handle, *args)
         if not res_ptr:
             return self._to_dataframe_or_list([], as_dataframe)
-            
         try:
-            res_str = ctypes.string_at(res_ptr).decode('utf-8')
-            data = json.loads(res_str)
-            if isinstance(data, dict) and "error" in data:
-                raise RuntimeError(data["error"])
-            return self._to_dataframe_or_list(data, as_dataframe)
+            data = json.loads(ctypes.string_at(res_ptr).decode('utf-8'))
         finally:
             self.lib.FreeString(res_ptr)
+        if isinstance(data, dict) and "error" in data:
+            raise RuntimeError(data["error"])
+        return self._to_dataframe_or_list(data or [], as_dataframe)
+
+    def fetch_week(self, date: datetime, as_dataframe: bool = False):
+        """
+        Fetches calendar events for the week (Sunday to Saturday, UTC) containing the specified date.
+        Naive datetimes are interpreted in local time, as with ``datetime.timestamp()``.
+        """
+        return self._call(self.lib.FetchWeekJSON, int(date.timestamp()), as_dataframe=as_dataframe)
 
     def fetch_range(self, start_date: datetime, end_date: datetime, as_dataframe: bool = True):
         """
         Fetches calendar events concurrently spanning the range between start_date and end_date.
         """
-        start_ts = int(start_date.timestamp())
-        end_ts = int(end_date.timestamp())
-        
-        res_ptr = self.lib.FetchRangeJSON(self.handle, start_ts, end_ts)
-        if not res_ptr:
-            return self._to_dataframe_or_list([], as_dataframe)
-            
-        try:
-            res_str = ctypes.string_at(res_ptr).decode('utf-8')
-            data = json.loads(res_str)
-            if isinstance(data, dict) and "error" in data:
-                raise RuntimeError(data["error"])
-            return self._to_dataframe_or_list(data, as_dataframe)
-        finally:
-            self.lib.FreeString(res_ptr)
+        return self._call(
+            self.lib.FetchRangeJSON,
+            int(start_date.timestamp()),
+            int(end_date.timestamp()),
+            as_dataframe=as_dataframe,
+        )
 
     def fetch_live_feed(self, as_dataframe: bool = False):
         """
-        Fetches real-time calendar events from the live feed.
+        Fetches the current week's events from the live feed.
         """
         if not hasattr(self.lib, 'FetchLiveFeedJSON'):
             raise NotImplementedError("FetchLiveFeedJSON is not available in the compiled shared library.")
-            
-        res_ptr = self.lib.FetchLiveFeedJSON(self.handle)
-        if not res_ptr:
-            return self._to_dataframe_or_list([], as_dataframe)
-            
-        try:
-            res_str = ctypes.string_at(res_ptr).decode('utf-8')
-            data = json.loads(res_str)
-            if isinstance(data, dict) and "error" in data:
-                raise RuntimeError(data["error"])
-            return self._to_dataframe_or_list(data, as_dataframe)
-        finally:
-            self.lib.FreeString(res_ptr)
+        return self._call(self.lib.FetchLiveFeedJSON, as_dataframe=as_dataframe)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     def close(self):
         """

@@ -1,21 +1,57 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "tradingview-calendar-go"
-version = "3.0.0"
+dynamic = ["version"]
 authors = [
-  { name="Nosvemos" },
+  { name = "Nosvemos" },
 ]
-description = "High-performance Python wrapper for tradingview-calendar-go CGO bindings"
-readme = "../README.md"
+description = "TradingView economic calendar for Python and pandas, powered by a bundled Go shared library"
+readme = "README.md"
 requires-python = ">=3.8"
+keywords = ["economic-calendar", "tradingview", "forex", "macro", "pandas", "trading", "backtesting"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "License :: Other/Proprietary License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Topic :: Office/Business :: Financial :: Investment",
 ]
-dependencies = [
-    "pandas>=1.3.0"
-]
+dependencies = []
+
+[project.optional-dependencies]
+pandas = ["pandas>=1.3.0"]
+
+[project.urls]
+Homepage = "https://github.com/Nosvemos/tradingview-calendar-go"
+Source = "https://github.com/Nosvemos/tradingview-calendar-go/tree/main/python-sdk"
+Issues = "https://github.com/Nosvemos/tradingview-calendar-go/issues"
+
+[tool.setuptools]
+packages = ["tradingview_calendar"]
+
+[tool.setuptools.package-data]
+tradingview_calendar = ["libtvcalendar.so", "libtvcalendar.dylib", "libtvcalendar.dll"]
+
+[tool.cibuildwheel]
+# The wheel bundles a Go shared library and talks to it through ctypes, so it does not
+# depend on the Python ABI: build once per platform and tag it py3-none-<platform>.
+build = "cp312-*"
+skip = "*-musllinux_*"
+build-verbosity = 1
+test-command = "python {project}/python-sdk/tests/smoke_test.py"
+
+[tool.cibuildwheel.linux]
+archs = ["native"]
+before-all = "bash {project}/python-sdk/scripts/install_go.sh"
+environment = { PATH = "/usr/local/go/bin:$PATH", GOFLAGS = "-buildvcs=false" }
+
+[tool.cibuildwheel.macos]
+archs = ["native"]
+environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]

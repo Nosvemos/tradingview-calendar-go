@@ -1,0 +1,89 @@
+name: Python wheels
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+    paths-ignore: [ "**.md" ]
+  pull_request:
+    branches: [ main ]
+    paths:
+      - python-sdk/**
+      - pkg/**
+      - go.mod
+      - go.sum
+      - .github/workflows/wheels.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # x86_64 + aarch64 Linux, Intel + Apple Silicon macOS, x64 Windows
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go (macOS / Windows hosts)
+        if: runner.os != 'Linux'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Package version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "TVCAL_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "TVCAL_VERSION=0.0.0.dev${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build wheel
+        uses: pypa/cibuildwheel@v4.4.0
+        with:
+          package-dir: python-sdk
+          output-dir: wheelhouse
+        env:
+          CIBW_ENVIRONMENT_PASS_LINUX: TVCAL_VERSION
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  publish:
+    name: Publish to PyPI
+    # Opt-in: set the repository variable PYPI_PUBLISH=true after configuring the
+    # trusted publisher on pypi.org (workflow: wheels.yml, environment: pypi).
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PYPI_PUBLISH == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/tradingview-calendar-go/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
