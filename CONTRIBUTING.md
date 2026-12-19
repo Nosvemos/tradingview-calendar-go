@@ -32,4 +32,4 @@ Please use the bug report template and include the command you ran, the version 
 
 ## License of contributions
 
-By contributing, you agree that your contributions are licensed under the project's [NCSA 1.0 license](LICENSE).
+By contributing, you agree that your contributions are licensed under the project's [MIT license](LICENSE).

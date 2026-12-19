@@ -23,4 +23,4 @@ Wheels are built for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon) and W
 
 ## License
 
-[NCSA 1.0](https://github.com/Nosvemos/tradingview-calendar-go/blob/main/LICENSE), non-commercial and source-available. Not affiliated with TradingView. Not financial advice.
+[MIT](https://github.com/Nosvemos/tradingview-calendar-go/blob/main/LICENSE). Calendar data comes from TradingView and is subject to its terms. Not affiliated with TradingView. Not financial advice.
