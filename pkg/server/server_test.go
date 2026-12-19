@@ -281,3 +281,84 @@ func TestServerWebSocketAndStream(t *testing.T) {
 		t.Errorf("Server Shutdown failed: %v", err)
 	}
 }
+
+func TestServerStreamsLiveSnapshots(t *testing.T) {
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(bytes.NewBufferString(`{"status":"ok","result":[
+					{"id":"1","title":"CPI YoY","country":"US","currency":"USD","importance":1,"date":"2025-01-10T13:30:00Z"}]}`)),
+				Header: make(http.Header),
+			}, nil
+		}),
+	}
+
+	srv := NewServer(Config{
+		Client:         tvcalendar.NewClient(tvcalendar.WithHTTPClient(mockClient)),
+		StreamInterval: 20 * time.Millisecond,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// WebSocket subscriber receives the welcome frame, then a snapshot.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+
+	var welcome map[string]interface{}
+	if err := conn.ReadJSON(&welcome); err != nil || welcome["event"] != "connected" {
+		t.Fatalf("expected welcome frame, got %v (err %v)", welcome, err)
+	}
+	var snapshot struct {
+		Type   string             `json:"type"`
+		Count  int                `json:"count"`
+		Events []tvcalendar.Event `json:"events"`
+	}
+	if err := conn.ReadJSON(&snapshot); err != nil {
+		t.Fatalf("expected snapshot frame: %v", err)
+	}
+	if snapshot.Type != "snapshot" || snapshot.Count != 1 || snapshot.Events[0].Title != "CPI YoY" {
+		t.Fatalf("unexpected snapshot: %+v", snapshot)
+	}
+
+	// SSE subscriber gets the cached snapshot as an update event.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/stream", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("sse request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	buf := make([]byte, 0, 4096)
+	chunk := make([]byte, 1024)
+	for !strings.Contains(string(buf), "event: update") {
+		n, err := resp.Body.Read(chunk)
+		if err != nil {
+			t.Fatalf("reading SSE stream: %v (got %q)", err, buf)
+		}
+		buf = append(buf, chunk[:n]...)
+	}
+	cancel()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}
+
+func TestServerRejectsNonGetMethods(t *testing.T) {
+	srv := NewServer(Config{})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/live", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rec.Code)
+	}
+}
