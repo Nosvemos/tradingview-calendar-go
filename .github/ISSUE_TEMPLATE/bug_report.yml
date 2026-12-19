@@ -1,0 +1,50 @@
+name: Bug report
+description: Something is broken or behaves unexpectedly
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The exact command or code you ran.
+      placeholder: tvcalendar download -s 2024-01-01 -e 2024-02-01 -f csv
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `tvcalendar version`, or the module version you use
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Go library (pkg/tvcalendar)
+        - CLI download / live / dbload
+        - REST / SSE / WebSocket server
+        - MetaTrader bridge / MQL include
+        - tv-notifier
+        - Storage drivers
+        - Python SDK / CGO bindings
+        - Docker
+  - type: input
+    id: os
+    attributes:
+      label: OS / architecture
+      placeholder: Windows 11 x64, Ubuntu 24.04 arm64, ...

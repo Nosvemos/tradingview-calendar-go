@@ -40,10 +40,14 @@ var rootCmd = &cobra.Command{
 	Long: `tv-notifier is an economic calendar alert daemon that polls 
 the live economic feed and dispatches rich card alerts to Discord, Slack, Telegram, and generic webhooks 
 before high-impact macroeconomic news releases.`,
+	SilenceUsage: true,
 	Run: func(cmd *cobra.Command, args []string) {
 		executeNotifier()
 	},
 }
+
+// Build metadata, injected by GoReleaser.
+var version = "dev"
 
 func init() {
 	rootCmd.Flags().StringVar(&discordWebhookFlag, "discord-webhook", "", "Discord Webhook URL for rich channel alerts")
@@ -57,7 +61,8 @@ func init() {
 }
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	log.SetFlags(log.LstdFlags)
+	rootCmd.Version = version
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -69,6 +74,9 @@ func validateEndpointsConfigured() bool {
 }
 
 func executeNotifier() {
+	if pollingIntervalFlag <= 0 {
+		log.Fatalf("Error: --interval must be greater than zero")
+	}
 	if !validateEndpointsConfigured() {
 		log.Fatalf("Error: You must configure at least one notification endpoint (--discord-webhook, --telegram-token/chat, --slack-webhook, or --generic-webhook)")
 	}
@@ -89,8 +97,14 @@ func executeNotifier() {
 	if discordWebhookFlag != "" {
 		fmt.Println("  • Discord Webhook  : Configured ✅")
 	}
-	if telegramTokenFlag != "" {
+	if telegramTokenFlag != "" && telegramChatFlag != "" {
 		fmt.Println("  • Telegram Bot     : Configured ✅")
+	}
+	if slackWebhookFlag != "" {
+		fmt.Println("  • Slack Webhook    : Configured ✅")
+	}
+	if genericWebhookFlag != "" {
+		fmt.Println("  • Generic Webhook  : Configured ✅")
 	}
 	fmt.Println("\033[1;36m================================================================================\033[0m")
 	fmt.Println("Listening for upcoming high-volatility events... Press Ctrl+C to terminate.")
@@ -159,40 +173,7 @@ func checkAndAlert(client *tvcalendar.Client, minImpact tvcalendar.Impact) {
 			fmt.Printf("[%s] Upcoming Event Alert in %d minutes: %s | %s | %s\n",
 				time.Now().Format("15:04:05"), minutesRemaining, e.Currency, string(e.Impact), e.Title)
 
-			var wg sync.WaitGroup
-			if discordWebhookFlag != "" {
-				wg.Add(1)
-				go func(event tvcalendar.Event, rem int) {
-					defer wg.Done()
-					_ = sendDiscordAlert(event, rem)
-				}(e, minutesRemaining)
-			}
-
-			if slackWebhookFlag != "" {
-				wg.Add(1)
-				go func(event tvcalendar.Event, rem int) {
-					defer wg.Done()
-					_ = sendSlackAlert(event, rem)
-				}(e, minutesRemaining)
-			}
-
-			if genericWebhookFlag != "" {
-				wg.Add(1)
-				go func(event tvcalendar.Event, rem int) {
-					defer wg.Done()
-					_ = sendGenericWebhookAlert(event, rem)
-				}(e, minutesRemaining)
-			}
-
-			if telegramTokenFlag != "" && telegramChatFlag != "" {
-				wg.Add(1)
-				go func(event tvcalendar.Event, rem int) {
-					defer wg.Done()
-					_ = sendTelegramAlert(event, rem)
-				}(e, minutesRemaining)
-			}
-
-			wg.Wait()
+			dispatchAlerts(e, minutesRemaining)
 
 			cacheMu.Lock()
 			notifiedCache[cacheKey] = releaseTime
@@ -201,6 +182,39 @@ func checkAndAlert(client *tvcalendar.Client, minImpact tvcalendar.Impact) {
 			saveNotifiedCache()
 		}
 	}
+}
+
+// dispatchAlerts sends the alert to every configured channel in parallel and logs failures.
+func dispatchAlerts(e tvcalendar.Event, minutesLeft int) {
+	type channel struct {
+		name string
+		send func(tvcalendar.Event, int) error
+	}
+	var channels []channel
+	if discordWebhookFlag != "" {
+		channels = append(channels, channel{"discord", sendDiscordAlert})
+	}
+	if slackWebhookFlag != "" {
+		channels = append(channels, channel{"slack", sendSlackAlert})
+	}
+	if genericWebhookFlag != "" {
+		channels = append(channels, channel{"webhook", sendGenericWebhookAlert})
+	}
+	if telegramTokenFlag != "" && telegramChatFlag != "" {
+		channels = append(channels, channel{"telegram", sendTelegramAlert})
+	}
+
+	var wg sync.WaitGroup
+	for _, ch := range channels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := ch.send(e, minutesLeft); err != nil {
+				log.Printf("Failed to deliver %s alert for %q: %v", ch.name, e.Title, err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func isImpactAllowed(imp tvcalendar.Impact, min tvcalendar.Impact) bool {
@@ -327,7 +341,7 @@ func sendDiscordAlert(e tvcalendar.Event, minutesLeft int) error {
 					{"name": "Previous value", "value": getValOrDash(e.Previous), "inline": true},
 				},
 				"footer": map[string]string{
-					"text": "ForexCalendar Go SDK • Alerts",
+					"text": "tradingview-calendar-go • Alerts",
 				},
 				"timestamp": time.Now().UTC().Format(time.RFC3339),
 			},
@@ -372,7 +386,7 @@ func sendTelegramAlert(e tvcalendar.Event, minutesLeft int) error {
 			"• *Impact Level:* %s\n"+
 			"• *Analyst Forecast:* %s\n"+
 			"• *Previous Value:* %s\n\n"+
-			"_Powered by forexcalendar-go_",
+			"_Powered by tradingview-calendar-go_",
 		emoji,
 		escapeMarkdown(e.Title),
 		minutesLeft,
@@ -466,7 +480,7 @@ func sendGenericWebhookAlert(e tvcalendar.Event, minutesLeft int) error {
 		"event":        e,
 		"minutes_left": minutesLeft,
 		"timestamp":    time.Now().UTC().Unix(),
-		"source":       "forexcalendar-go",
+		"source":       "tradingview-calendar-go",
 	}
 
 	body, err := json.Marshal(payload)

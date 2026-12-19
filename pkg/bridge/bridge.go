@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -14,15 +15,25 @@ import (
 	"github.com/Nosvemos/tradingview-calendar-go/pkg/tvcalendar"
 )
 
-// BridgeConfig holds parameters for syncing Forex Factory news with MT4/MT5 terminals.
+// BridgeConfig holds parameters for syncing TradingView calendar news with MT4/MT5 terminals.
 type BridgeConfig struct {
-	OutputDir   string
-	MinImpact   tvcalendar.Impact
-	Interval    time.Duration
-	Timezone    *time.Location
-	Currencies  []string
-	Cookie      string
-	Headless    bool
+	// OutputDir is the MetaTrader "MQL4/Files" or "MQL5/Files" directory.
+	OutputDir string
+	// MinImpact is the lowest impact level written to the filter files (default High).
+	MinImpact tvcalendar.Impact
+	// Interval is the polling frequency (default 1 minute).
+	Interval time.Duration
+	// Timezone is applied to fetched events (default UTC). Exported timestamps are always UTC.
+	Timezone *time.Location
+	// Currencies optionally restricts output to these currency codes.
+	Currencies []string
+	// Client overrides the upstream calendar client (useful for tests and custom transports).
+	Client *tvcalendar.Client
+
+	// Deprecated: unused, kept for source compatibility.
+	Cookie string
+	// Deprecated: unused, kept for source compatibility.
+	Headless bool
 }
 
 // NewsFilterPayload represents the JSON contract ingested by MetaTrader Expert Advisors.
@@ -63,12 +74,14 @@ func NewBridge(cfg BridgeConfig) *Bridge {
 		cfg.Timezone = time.UTC
 	}
 
-	var clientOpts []tvcalendar.Option
-	clientOpts = append(clientOpts, tvcalendar.WithTimeLocation(cfg.Timezone))
+	client := cfg.Client
+	if client == nil {
+		client = tvcalendar.NewClient(tvcalendar.WithTimeLocation(cfg.Timezone))
+	}
 
 	return &Bridge{
 		cfg:    cfg,
-		client: tvcalendar.NewClient(clientOpts...),
+		client: client,
 	}
 }
 
@@ -174,39 +187,23 @@ func (b *Bridge) writeAtomicFiles(payload NewsFilterPayload) error {
 	if b.cfg.OutputDir == "" {
 		b.cfg.OutputDir = "."
 	}
-	if err := os.MkdirAll(b.cfg.OutputDir, 0755); err != nil {
+	if err := os.MkdirAll(b.cfg.OutputDir, 0o755); err != nil {
 		return err
 	}
 
-	// 1. Write JSON file atomically
-	jsonPath := filepath.Join(b.cfg.OutputDir, "ff_news_filter.json")
-	tmpJSONPath := jsonPath + ".tmp"
-
+	// 1. JSON file
 	jsonData, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
-
-	if err := os.WriteFile(tmpJSONPath, jsonData, 0644); err != nil {
-		return err
-	}
-	_ = os.Remove(jsonPath) // Ensure Windows rename succeeds
-	if err := os.Rename(tmpJSONPath, jsonPath); err != nil {
+	if err := writeFileAtomic(filepath.Join(b.cfg.OutputDir, "ff_news_filter.json"), jsonData); err != nil {
 		return err
 	}
 
-	// 2. Write CSV file atomically (for legacy MT4 EAs that lack native JSON parsers)
-	csvPath := filepath.Join(b.cfg.OutputDir, "ff_news_filter.csv")
-	tmpCSVPath := csvPath + ".tmp"
-
-	f, err := os.Create(tmpCSVPath)
-	if err != nil {
-		return err
-	}
-
-	w := csv.NewWriter(f)
+	// 2. CSV file (for MT4 EAs that lack a native JSON parser)
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
 	_ = w.Write([]string{"Currency", "MinutesLeft", "Impact", "Timestamp", "Title", "Forecast", "Previous"})
-
 	for _, e := range payload.Events {
 		_ = w.Write([]string{
 			e.Currency,
@@ -219,10 +216,25 @@ func (b *Bridge) writeAtomicFiles(payload NewsFilterPayload) error {
 		})
 	}
 	w.Flush()
-	_ = f.Close()
+	if err := w.Error(); err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(b.cfg.OutputDir, "ff_news_filter.csv"), buf.Bytes())
+}
 
-	_ = os.Remove(csvPath)
-	return os.Rename(tmpCSVPath, csvPath)
+// writeFileAtomic writes data to a temp file in the same directory and renames it
+// over path, so readers (the EA) never observe a half-written file. os.Rename
+// replaces an existing destination atomically on both POSIX and Windows.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func isImpactEligible(actual, target tvcalendar.Impact) bool {

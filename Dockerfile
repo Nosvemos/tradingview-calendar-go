@@ -1,28 +1,37 @@
-# Multi-stage Docker build for tvcalendar
-# Stage 1: Build the binary
-FROM golang:alpine AS builder
+# syntax=docker/dockerfile:1
+# Multi-stage build for tvcalendar + tv-notifier
+# The builder runs on the host platform and cross-compiles, so multi-arch builds stay fast.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 
-WORKDIR /app
-
-RUN apk add --no-cache git ca-certificates
+WORKDIR /src
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /tvcalendar ./cmd/tvcalendar
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /tv-notifier ./cmd/tv-notifier
+ARG VERSION=dev
+ARG TARGETOS
+ARG TARGETARCH
+ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
+RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tvcalendar ./cmd/tvcalendar \
+ && go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tv-notifier ./cmd/tv-notifier
 
-# Stage 2: Minimal distroless scratch image
-FROM alpine:3.20
+# Minimal runtime image, runs as an unprivileged user
+FROM alpine:3.22
 
-RUN apk add --no-cache ca-certificates tzdata
+LABEL org.opencontainers.image.source="https://github.com/Nosvemos/tradingview-calendar-go" \
+      org.opencontainers.image.description="TradingView economic calendar: CLI, REST/SSE/WebSocket server and MetaTrader bridge"
+
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -H -u 10001 app \
+ && mkdir -p /app/data && chown app /app/data
 
 WORKDIR /app
+USER app
 
-COPY --from=builder /tvcalendar /usr/local/bin/tvcalendar
-COPY --from=builder /tv-notifier /usr/local/bin/tv-notifier
+COPY --from=builder /out/tvcalendar /usr/local/bin/tvcalendar
+COPY --from=builder /out/tv-notifier /usr/local/bin/tv-notifier
 
 EXPOSE 8080
 

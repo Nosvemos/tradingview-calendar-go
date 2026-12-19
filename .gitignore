@@ -26,3 +26,14 @@ go.work.sum
 
 # Docs folder
 docs/
+
+# Python packaging
+build/
+dist/
+wheelhouse/
+*.egg-info/
+__pycache__/
+*.whl
+
+# C header written next to the cgo shared library
+libtvcalendar.h

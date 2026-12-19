@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,7 +19,8 @@ const (
 	defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 
-// Client is the lightning-fast, pure HTTP client for global economic calendar data.
+// Client is a concurrent, rate-limited HTTP client for the TradingView economic calendar.
+// A Client is safe for concurrent use by multiple goroutines.
 type Client struct {
 	httpClient       *http.Client
 	userAgent        string
@@ -30,20 +34,20 @@ type Client struct {
 	countryFilter    map[string]bool
 	progressCallback func(current, total int)
 
-	mu          sync.Mutex
-	lastRequest time.Time
+	mu       sync.Mutex
+	nextSlot time.Time // next free rate-limit slot
 }
 
 // NewClient creates and initializes a new Client with the provided options.
 func NewClient(opts ...Option) *Client {
 	transport := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 25,
-		MaxConnsPerHost:     100,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   25,
+		MaxConnsPerHost:       100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2:     true,
 	}
 
 	c := &Client{
@@ -52,7 +56,7 @@ func NewClient(opts ...Option) *Client {
 			Timeout:   15 * time.Second,
 		},
 		userAgent:   defaultUserAgent,
-		maxRetries:  3,
+		maxRetries:  5,
 		rateLimit:   10, // Default 10 req/s
 		concurrency: 5,  // Default 5 concurrent workers
 	}
@@ -78,42 +82,112 @@ func (c *Client) Close() error {
 	return nil
 }
 
-func (c *Client) waitRateLimit() {
+// waitRateLimit blocks until the next request slot is available or ctx is done.
+// Slots are reserved under the lock but waited on outside of it, so concurrent
+// workers queue up fairly without serialising on a sleeping mutex holder.
+func (c *Client) waitRateLimit(ctx context.Context) error {
 	if c.rateLimit <= 0 {
-		return
+		return nil
 	}
+	interval := time.Second / time.Duration(c.rateLimit)
+
+	c.mu.Lock()
+	now := time.Now()
+	slot := c.nextSlot
+	if slot.Before(now) {
+		slot = now
+	}
+	c.nextSlot = slot.Add(interval)
+	c.mu.Unlock()
+
+	wait := time.Until(slot)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// cooldown pushes the shared rate-limit schedule back so that all concurrent
+// workers pause after the upstream signals throttling.
+func (c *Client) cooldown(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	minInterval := time.Second / time.Duration(c.rateLimit)
-	elapsed := time.Since(c.lastRequest)
-	if elapsed < minInterval {
-		time.Sleep(minInterval - elapsed)
+	if until := time.Now().Add(d); c.nextSlot.Before(until) {
+		c.nextSlot = until
 	}
-	c.lastRequest = time.Now()
+}
+
+// StatusError is returned when the calendar endpoint answers with a non-200 status.
+type StatusError struct {
+	StatusCode int
+	Status     string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("calendar endpoint responded with %s", e.Status)
+}
+
+// retryable reports whether a request that failed with this status is worth retrying.
+func retryable(code int) bool {
+	return code == http.StatusTooManyRequests || code == http.StatusRequestTimeout || code >= 500
+}
+
+// backoffDelay returns an exponential backoff with jitter for the given attempt (1-based).
+func backoffDelay(attempt int) time.Duration {
+	base := time.Duration(1<<attempt) * 150 * time.Millisecond
+	return base/2 + time.Duration(rand.Int64N(int64(base/2)+1))
+}
+
+// retryAfter parses a Retry-After header expressed in seconds, capped at 30s.
+func retryAfter(h http.Header) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After")))
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	if secs > 30 {
+		secs = 30
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // executeRequest performs an HTTP GET request with retries and rate limiting.
+// Network errors, 429 and 5xx responses are retried with jittered exponential
+// backoff; other 4xx responses fail immediately.
 func (c *Client) executeRequest(ctx context.Context, targetURL string) ([]byte, error) {
 	maxAttempts := c.maxRetries
 	if maxAttempts <= 0 {
-		maxAttempts = 3
+		maxAttempts = 5
 	}
 
 	var lastErr error
+	var wait time.Duration
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			backoff := time.Duration(1<<attempt) * 150 * time.Millisecond
+			if wait <= 0 {
+				wait = backoffDelay(attempt)
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return nil, ctx.Err()
-			case <-time.After(backoff):
+			case <-timer.C:
 			}
+			wait = 0
 		}
 
-		c.waitRateLimit()
+		if err := c.waitRateLimit(ctx); err != nil {
+			return nil, err
+		}
 
-		req, err := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create request: %w", err)
 		}
@@ -126,13 +200,32 @@ func (c *Client) executeRequest(ctx context.Context, targetURL string) ([]byte, 
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = fmt.Errorf("request failed (attempt %d/%d): %w", attempt+1, maxAttempts, err)
 			continue
 		}
 
 		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("server responded with status %d: %s", resp.StatusCode, resp.Status)
+			statusErr := &StatusError{StatusCode: resp.StatusCode, Status: resp.Status}
+			if statusErr.Status == "" {
+				statusErr.Status = strconv.Itoa(resp.StatusCode)
+			}
+			if !retryable(resp.StatusCode) {
+				return nil, statusErr
+			}
+			lastErr = statusErr
+			wait = retryAfter(resp.Header)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				// Throttled: back off harder and pause every worker sharing this client.
+				if wait <= 0 {
+					wait = time.Duration(attempt+1) * 2 * time.Second
+				}
+				c.cooldown(wait)
+			}
 			continue
 		}
 
@@ -209,16 +302,19 @@ func (c *Client) FetchRange(ctx context.Context, start, end time.Time) ([]Event,
 		err    error
 	}
 
+	// Cancel outstanding chunks as soon as one fails.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	jobsChan := make(chan chunk, totalChunks)
 	resultsChan := make(chan jobResult, totalChunks)
 
-	workers := c.concurrency
-	if workers > totalChunks {
-		workers = totalChunks
+	for _, ch := range chunks {
+		jobsChan <- ch
 	}
-	if workers < 1 {
-		workers = 1
-	}
+	close(jobsChan)
+
+	workers := min(max(c.concurrency, 1), totalChunks)
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -226,41 +322,54 @@ func (c *Client) FetchRange(ctx context.Context, start, end time.Time) ([]Event,
 		go func() {
 			defer wg.Done()
 			for ch := range jobsChan {
+				if ctx.Err() != nil {
+					return
+				}
 				evs, err := c.FetchTimeRange(ctx, ch.from, ch.to)
 				resultsChan <- jobResult{events: evs, err: err}
 			}
 		}()
 	}
 
-	for _, ch := range chunks {
-		jobsChan <- ch
-	}
-	close(jobsChan)
+	go func() {
+		wg.Wait()
+		close(resultsChan)
+	}()
 
-	wg.Wait()
-	close(resultsChan)
-
+	// Consume results as they arrive so progress is reported in real time.
 	var allEvents []Event
-	seenIDs := make(map[string]bool)
+	seenIDs := make(map[string]struct{})
 	completed := 0
+	var firstErr error
 
 	for res := range resultsChan {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+				cancel()
+			}
+			continue
+		}
+		if firstErr != nil {
+			continue
+		}
 		completed++
 		if c.progressCallback != nil {
 			c.progressCallback(completed, totalChunks)
 		}
-		if res.err != nil {
-			return nil, fmt.Errorf("failed fetching chunk (%d/%d): %w", completed, totalChunks, res.err)
-		}
 		for _, e := range res.events {
-			if e.ID != "" && seenIDs[e.ID] {
-				continue
-			}
 			if e.ID != "" {
-				seenIDs[e.ID] = true
+				if _, dup := seenIDs[e.ID]; dup {
+					continue
+				}
+				seenIDs[e.ID] = struct{}{}
 			}
 			allEvents = append(allEvents, e)
 		}
+	}
+
+	if firstErr != nil {
+		return nil, fmt.Errorf("failed fetching chunk (%d/%d completed): %w", completed, totalChunks, firstErr)
 	}
 
 	sort.Slice(allEvents, func(i, j int) bool {
@@ -302,6 +411,9 @@ func (c *Client) FetchLiveFeed(ctx context.Context) ([]Event, error) {
 }
 
 // StreamLive polls for live calendar events at the specified interval.
+// Both channels are closed once ctx is cancelled. Sends never block past
+// cancellation, so abandoning the channels after cancelling ctx does not leak
+// the polling goroutine.
 func (c *Client) StreamLive(ctx context.Context, interval time.Duration) (<-chan []Event, <-chan error) {
 	eventsChan := make(chan []Event)
 	errChan := make(chan error, 1)
@@ -317,23 +429,38 @@ func (c *Client) StreamLive(ctx context.Context, interval time.Duration) (<-chan
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		// Initial fetch
-		if events, err := c.FetchLiveFeed(ctx); err != nil {
-			errChan <- err
-		} else {
-			eventsChan <- events
+		poll := func() bool {
+			events, err := c.FetchLiveFeed(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false
+				}
+				select {
+				case errChan <- err:
+				case <-ctx.Done():
+					return false
+				default: // drop the error if the previous one has not been read yet
+				}
+				return true
+			}
+			select {
+			case eventsChan <- events:
+				return true
+			case <-ctx.Done():
+				return false
+			}
 		}
 
+		if !poll() {
+			return
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				events, err := c.FetchLiveFeed(ctx)
-				if err != nil {
-					errChan <- err
-				} else {
-					eventsChan <- events
+				if !poll() {
+					return
 				}
 			}
 		}

@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an idea or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your use case, e.g. "I backtest around FOMC and need ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Flags, endpoints, API shape, output format, etc.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
