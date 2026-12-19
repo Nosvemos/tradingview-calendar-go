@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Nosvemos/tradingview-calendar-go/pkg/bridge"
@@ -52,11 +56,46 @@ var (
 	silentFlag bool
 )
 
+// Build metadata, injected by GoReleaser via -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
+// appCtx is cancelled on SIGINT/SIGTERM so long-running commands shut down cleanly.
+var appCtx = context.Background()
+
+// httpClientOverride lets tests route every TradingView request through a mock
+// transport. It is nil in production.
+var httpClientOverride *http.Client
+
+// newClient builds a library client, applying the test override when set.
+func newClient(opts ...tvcalendar.Option) *tvcalendar.Client {
+	if httpClientOverride != nil {
+		opts = append([]tvcalendar.Option{tvcalendar.WithHTTPClient(httpClientOverride)}, opts...)
+	}
+	return tvcalendar.NewClient(opts...)
+}
+
+// resolveVersion falls back to the module version embedded by `go install ...@vX.Y.Z`.
+func resolveVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return version
+}
+
 var rootCmd = &cobra.Command{
 	Use:   "tvcalendar",
-	Short: "Lightning-fast, Pure HTTP TradingView Economic Calendar CLI and Microservice",
-	Long: `tradingview-calendar-go is a high-performance Go CLI and library designed to fetch, 
-stream, and analyze global macroeconomic calendar data (12+ years history, 0 Cloudflare blocks, pure HTTP).`,
+	Short: "Fast, pure-HTTP TradingView economic calendar CLI and microservice",
+	Long: `tvcalendar fetches, streams and exports the TradingView economic calendar:
+years of macroeconomic history, live releases, REST/SSE/WebSocket APIs and a MetaTrader news-filter bridge.
+No browser, no API key.`,
+	SilenceUsage: true,
 }
 
 var downloadCmd = &cobra.Command{
@@ -109,7 +148,7 @@ var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print the application version",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("tradingview-calendar-go version 3.0.0 (Pure HTTP, 12+ Year Historical Depth)")
+		fmt.Printf("tvcalendar %s (commit %s, built %s)\n", resolveVersion(), commit, date)
 	},
 }
 
@@ -166,6 +205,13 @@ func init() {
 }
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	appCtx = ctx
+
+	rootCmd.Version = resolveVersion()
+	server.Version = resolveVersion()
+
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -248,20 +294,25 @@ func fetchEventsConcurrently(startDate, endDate time.Time, targetLoc *time.Locat
 		}))
 	}
 
-	client := tvcalendar.NewClient(clientOpts...)
+	client := newClient(clientOpts...)
 	defer client.Close()
 
-	events, err := client.FetchRange(context.Background(), startDate, endDate)
+	began := time.Now()
+	events, err := client.FetchRange(appCtx, startDate, endDate)
 	if err != nil {
 		if !silentFlag {
 			fmt.Fprintln(os.Stderr)
 		}
-		log.Fatalf("\nError downloading events: %v", err)
+		if errors.Is(err, context.Canceled) {
+			log.Fatalf("Download cancelled.")
+		}
+		log.Fatalf("Error downloading events: %v", err)
 	}
 
 	if !silentFlag {
-		fmt.Fprintln(os.Stderr, "\nProcessing, filtering and sorting events...")
+		fmt.Fprintf(os.Stderr, "\nFetched %d events in %s.\n", len(events), time.Since(began).Round(time.Millisecond))
 	}
+
 	return events
 }
 
@@ -355,35 +406,64 @@ func createServerFromFlags() *server.Server {
 		addr = portFlag
 	}
 
-	return server.NewServer(server.Config{
+	cfg := server.Config{
 		Addr:        addr,
 		RateLimit:   rateLimitFlag,
 		Concurrency: concurrencyFlag,
-	})
+	}
+	if httpClientOverride != nil {
+		var opts []tvcalendar.Option
+		if rateLimitFlag > 0 {
+			opts = append(opts, tvcalendar.WithRateLimit(rateLimitFlag))
+		}
+		if concurrencyFlag > 0 {
+			opts = append(opts, tvcalendar.WithConcurrency(concurrencyFlag))
+		}
+		cfg.Client = newClient(opts...)
+	}
+	return server.NewServer(cfg)
 }
 
 func executeServe() {
+	srv := createServerFromFlags()
+
 	addr := ":" + portFlag
 	if strings.Contains(portFlag, ":") {
 		addr = portFlag
 	}
+	base := "http://localhost" + addr
+	if !strings.HasPrefix(addr, ":") {
+		base = "http://" + addr
+	}
 
 	fmt.Printf("\033[1;36m================================================================================\033[0m\n")
-	fmt.Printf("\033[1;32m  TRADINGVIEW-CALENDAR REST & SSE MICROSERVICE SERVER\033[0m\n")
+	fmt.Printf("\033[1;32m  TRADINGVIEW-CALENDAR REST, SSE & WEBSOCKET SERVER  (v%s)\033[0m\n", resolveVersion())
 	fmt.Printf("\033[1;36m================================================================================\033[0m\n")
-	fmt.Printf("  • Listening on        : http://localhost%s\n", addr)
-	fmt.Printf("  • Health Check        : GET  http://localhost%s/health\n", addr)
-	fmt.Printf("  • Calendar API        : GET  http://localhost%s/api/v1/calendar?start=YYYY-MM-DD&end=YYYY-MM-DD\n", addr)
-	fmt.Printf("  • Live Feed API       : GET  http://localhost%s/api/v1/live\n", addr)
-	fmt.Printf("  • SSE Live Stream     : GET  http://localhost%s/api/v1/stream\n", addr)
-	fmt.Printf("  • Server Stats        : GET  http://localhost%s/api/v1/stats\n", addr)
+	fmt.Printf("  • Listening on        : %s\n", base)
+	fmt.Printf("  • Health Check        : GET  %s/health\n", base)
+	fmt.Printf("  • Calendar API        : GET  %s/api/v1/calendar?start=YYYY-MM-DD&end=YYYY-MM-DD\n", base)
+	fmt.Printf("  • Live Feed API       : GET  %s/api/v1/live\n", base)
+	fmt.Printf("  • SSE Live Stream     : GET  %s/api/v1/stream\n", base)
+	fmt.Printf("  • WebSocket Stream    : WS   %s/api/v1/ws\n", strings.Replace(base, "http", "ws", 1))
+	fmt.Printf("  • Prometheus Metrics  : GET  %s/metrics\n", base)
 	fmt.Printf("\033[1;36m================================================================================\033[0m\n")
 	fmt.Println("Ready to serve requests... Press Ctrl+C to terminate.")
 
-	srv := createServerFromFlags()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Start() }()
 
-	if err := srv.Start(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("Server error: %v", err)
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server error: %v", err)
+		}
+	case <-appCtx.Done():
+		fmt.Println("\nShutting down gracefully...")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Fatalf("Shutdown error: %v", err)
+		}
 	}
 }
 
@@ -421,18 +501,36 @@ func executeBridgeWithContext(ctx context.Context) error {
 	fmt.Printf("\033[1;36m================================================================================\033[0m\n")
 	fmt.Println("Bridge active and synchronizing with MT4/MT5... Press Ctrl+C to terminate.")
 
-	b := bridge.NewBridge(bridge.BridgeConfig{
+	var loc *time.Location
+	if timezoneFlag != "" {
+		l, err := time.LoadLocation(timezoneFlag)
+		if err != nil {
+			return fmt.Errorf("failed to load timezone %q: %w", timezoneFlag, err)
+		}
+		loc = l
+	}
+
+	cfg := bridge.BridgeConfig{
 		OutputDir:  mt4DirFlag,
 		MinImpact:  imp,
 		Interval:   bridgeIntervalFlag,
+		Timezone:   loc,
 		Currencies: currs,
-	})
+	}
+	if httpClientOverride != nil {
+		tz := loc
+		if tz == nil {
+			tz = time.UTC
+		}
+		cfg.Client = newClient(tvcalendar.WithTimeLocation(tz))
+	}
+	b := bridge.NewBridge(cfg)
 
 	return b.Start(ctx)
 }
 
 func executeBridge() {
-	if err := executeBridgeWithContext(context.Background()); err != nil && err != context.Canceled {
+	if err := executeBridgeWithContext(appCtx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatalf("Bridge error: %v", err)
 	}
 }
@@ -446,7 +544,7 @@ func executeDbLoad() {
 	filteredEvents := fetchEventsConcurrently(startDate, endDate, targetLoc)
 
 	store := storage.NewSQLiteStorage(dbFlag)
-	ctx := context.Background()
+	ctx := appCtx
 
 	if err := store.Init(ctx); err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
@@ -472,9 +570,10 @@ func executeLive() {
 		}
 	}
 
-	client := tvcalendar.NewClient(
+	client := newClient(
 		tvcalendar.WithTimeLocation(targetLoc),
 	)
+	defer client.Close()
 
 	if intervalFlag <= 0 {
 		fetchAndPrintLive(client)
@@ -487,14 +586,19 @@ func executeLive() {
 	fetchAndPrintLive(client)
 	fmt.Printf("\nWatching economic feed every %v. Press Ctrl+C to stop...\n", intervalFlag)
 
-	for range ticker.C {
-		fmt.Println("\n--- Updating Live Calendar ---")
-		fetchAndPrintLive(client)
+	for {
+		select {
+		case <-appCtx.Done():
+			return
+		case <-ticker.C:
+			fmt.Println("\n--- Updating Live Calendar ---")
+			fetchAndPrintLive(client)
+		}
 	}
 }
 
 func fetchAndPrintLive(client *tvcalendar.Client) {
-	events, err := client.FetchLiveFeed(context.Background())
+	events, err := client.FetchLiveFeed(appCtx)
 	if err != nil {
 		log.Printf("Error: failed to fetch live feed: %v\n", err)
 		return
@@ -613,8 +717,8 @@ func fetchAndPrintLive(client *tvcalendar.Client) {
 			forc,
 			prev,
 		}, []tablewriter.Colors{
-			{}, // Time
-			{tablewriter.Bold},                           // Country
+			{},                 // Time
+			{tablewriter.Bold}, // Country
 			{tablewriter.Bold, tablewriter.FgHiCyanColor}, // Currency
 			impactColor,        // Impact
 			{tablewriter.Bold}, // Title
