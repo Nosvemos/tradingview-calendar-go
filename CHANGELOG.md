@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Security
+
+- Apache Thrift, which the Parquet export uses, is updated from 0.14.2 to 0.24.0. This fixes GHSA-wf45-q9ch-q8gh, GHSA-8wv5-x4w7-5gww and GHSA-6h9h-5c4r-fqgf.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed
