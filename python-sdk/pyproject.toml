@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,11 +10,11 @@ authors = [
 ]
 description = "TradingView economic calendar for Python and pandas, powered by a bundled Go shared library"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.8"
 keywords = ["economic-calendar", "tradingview", "forex", "macro", "pandas", "trading", "backtesting"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",

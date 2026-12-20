@@ -33,7 +33,7 @@
 ```bash
 go install github.com/Nosvemos/tradingview-calendar-go/cmd/tvcalendar@latest   # CLI
 docker run --rm -p 8080:8080 ghcr.io/nosvemos/tradingview-calendar-go          # REST / SSE / WebSocket API
-pip install ./python-sdk                                                       # Python + pandas (from a clone, needs Go)
+pip install "tradingview-calendar-go[pandas]"                                 # Python + pandas
 ```
 
 ## ✨ Why this project
@@ -297,7 +297,9 @@ Complete sample EAs: [`examples/mql4`](examples/mql4) and [`examples/mql5`](exam
 The Python package bundles the Go engine as a shared library and loads it with `ctypes`, so Python needs no Go runtime once it is installed. CI builds wheels for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon) and Windows (x64).
 
 ```bash
-# From a clone (needs Go 1.26+ and a C compiler for cgo)
+pip install "tradingview-calendar-go[pandas]"
+
+# Or from a clone (needs Go 1.26+ and a C compiler for cgo)
 pip install "./python-sdk[pandas]"
 ```
 
