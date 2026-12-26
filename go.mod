@@ -3,7 +3,7 @@ module github.com/Nosvemos/tradingview-calendar-go
 go 1.26.0
 
 require (
-	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
+	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/influxdata/influxdb-client-go/v2 v2.14.0
