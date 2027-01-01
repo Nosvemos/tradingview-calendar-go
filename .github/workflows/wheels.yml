@@ -60,7 +60,7 @@ jobs:
           CIBW_ENVIRONMENT_PASS_LINUX: TVCAL_VERSION
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}
           path: wheelhouse/*.whl
